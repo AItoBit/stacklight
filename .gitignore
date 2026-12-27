@@ -1,0 +1,4 @@
+/build/
+/rattle/bazel-*
+/rattle/MODULE.bazel.lock
+node_modules/

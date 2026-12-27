@@ -1,0 +1,87 @@
+-- Stacklight. The source evaluator, compiler and machine are executable definitions.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Source expressions have one read-only input. Subtraction stops at zero.
+pub data Expr : Type 0 where
+  lit : ℕ → Expr
+  input : Expr
+  plus : Expr → Expr → Expr
+  minus : Expr → Expr → Expr
+  times : Expr → Expr → Expr
+
+abbrev pub eval : Expr → ℕ → ℕ
+eval (lit n) _ = n
+eval input x = x
+eval (plus l r) x = eval l x + eval r x
+eval (minus l r) x = eval l x - eval r x
+eval (times l r) x = eval l x * eval r x
+
+-- The head of the list is the top of the stack. A binary instruction
+-- pops the right operand first, which matters for subtraction.
+pub data Instr : Type 0 where
+  push : ℕ → Instr
+  load : Instr
+  add : Instr
+  sub : Instr
+  mul : Instr
+
+pub data Outcome : Type 0 where
+  ok : List ℕ → Outcome
+  underflow : Outcome
+
+abbrev pub run : List Instr → ℕ → List ℕ → Outcome
+run [] _ s = ok s
+run (push n ∷ k) x s = run k x (n ∷ s)
+run (load ∷ k) x s = run k x (x ∷ s)
+run (add ∷ k) x (b ∷ a ∷ s) = run k x ((a + b) ∷ s)
+run (sub ∷ k) x (b ∷ a ∷ s) = run k x ((a - b) ∷ s)
+run (mul ∷ k) x (b ∷ a ∷ s) = run k x ((a * b) ∷ s)
+run (_ ∷ _) _ _ = underflow
+
+-- Build the program backwards by prepending instructions to its
+-- continuation k. Each expression node contributes exactly one instruction.
+abbrev pub emit : Expr → List Instr → List Instr
+emit (lit n) k = push n ∷ k
+emit input k = load ∷ k
+emit (plus l r) k = emit l (emit r (add ∷ k))
+emit (minus l r) k = emit l (emit r (sub ∷ k))
+emit (times l r) k = emit l (emit r (mul ∷ k))
+
+abbrev pub compile : Expr → List Instr
+compile e = emit e []
+
+-- Induct on the expression. First use the left child's theorem with
+-- the right child's code still to run. Then use the right child's theorem
+-- with the left value on the stack. The final instruction computes directly.
+pub emit_correct : (e : Expr) (x : ℕ) (s : List ℕ) (k : List Instr)
+    → run (emit e k) x s ≡ run k x (eval e x ∷ s)
+emit_correct (lit n) x s k = refl
+emit_correct input x s k = refl
+emit_correct (plus l r) x s k =
+  emit_correct l x s (emit r (add ∷ k)) ∙ emit_correct r x (eval l x ∷ s) (add ∷ k)
+emit_correct (minus l r) x s k =
+  emit_correct l x s (emit r (sub ∷ k)) ∙ emit_correct r x (eval l x ∷ s) (sub ∷ k)
+emit_correct (times l r) x s k =
+  emit_correct l x s (emit r (mul ∷ k)) ∙ emit_correct r x (eval l x ∷ s) (mul ∷ k)
+
+-- A compiled expression succeeds and leaves precisely one new value.
+pub correct : (e : Expr) (x : ℕ) → run (compile e) x [] ≡ ok [ eval e x ]
+correct e x = emit_correct e x [] []
+
+-- A client can supply concrete instructions. AnTT accepts refl for the
+-- equality premise exactly when the two instruction lists compute to the same list.
+pub certified : (e : Expr) (code : List Instr) → compile e ≡ code
+    → (x : ℕ) → run code x [] ≡ ok [ eval e x ]
+certified e code same x = ap (λ p. run p x []) (sym same) ∙ correct e x
+
+-- Small reduction checks exercise the machine independently of the compiler.
+operand_order : run [ push 9, load, sub ] 4 [ 42 ] ≡ ok [ 5, 42 ]
+operand_order = refl
+
+truncation : run [ push 3, push 8, sub ] 0 [] ≡ ok [ 0 ]
+truncation = refl
+
+missing_operand : run [ load, mul ] 7 [] ≡ underflow
+missing_operand = refl
