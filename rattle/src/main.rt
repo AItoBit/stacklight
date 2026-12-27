@@ -1,0 +1,111 @@
+#![dialect(Rust)]
+
+//! Compile one infix expression to Stacklight bytecode in a single pass.
+
+use std::io::{self, Write};
+
+#[derive(Clone, Copy)]
+enum Operator {
+    Open(usize),
+    Add,
+    Sub,
+    Mul,
+}
+
+impl Operator {
+    fn precedence(self) -> u8 {
+        match self {
+            Operator::Open(_) => 0,
+            Operator::Add | Operator::Sub => 1,
+            Operator::Mul => 2,
+        }
+    }
+}
+
+// Equal precedence reduces first, so subtraction associates to the left.
+// The opening parenthesis stays on the stack until its closing delimiter.
+fn reduce(ops: &mut Vec<Operator>, code: &mut String, minimum: u8) {
+    while let Some(&top) = ops.last() {
+        if top.precedence() < minimum {
+            break;
+        }
+        code.push_str(match top {
+            Operator::Add => "ADD\n",
+            Operator::Sub => "SUB\n",
+            Operator::Mul => "MUL\n",
+            Operator::Open(_) => break,
+        });
+        let _ = ops.pop();
+    }
+}
+
+fn compile(source: &str) -> Result<String, String> {
+    let bytes = source.as_bytes();
+    let mut ops = Vec::new();
+    let mut code = String::new();
+    let mut need_operand = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        let token = bytes[i];
+        i += 1;
+        // Include vertical tab, which is_ascii_whitespace omits.
+        if token.is_ascii_whitespace() || token == b'\x0b' {
+            continue;
+        }
+        if need_operand {
+            if token == b'(' {
+                ops.push(Operator::Open(i));
+                continue;
+            }
+            if token == b'x' {
+                code.push_str("LOAD\n");
+            } else if token.is_ascii_digit() {
+                // Keep literals as decimal text, even above the machine word size.
+                let mut start = i - 1;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    if bytes[start] == b'0' {
+                        start += 1;
+                    }
+                    i += 1;
+                }
+                code.push_str("PUSH ");
+                code.push_str(&source[start..i]);
+                code.push('\n');
+            } else {
+                return Err(format!("Expected a number, x or '(' at column {i}"));
+            }
+            need_operand = false;
+        } else if token == b')' {
+            reduce(&mut ops, &mut code, 1);
+            if ops.pop().is_none() {
+                return Err(format!("Unmatched ')' at column {i}"));
+            }
+        } else {
+            let op = match token {
+                b'+' => Operator::Add,
+                b'-' => Operator::Sub,
+                b'*' => Operator::Mul,
+                _ => return Err(format!("Expected an operator or ')' at column {i}")),
+            };
+            reduce(&mut ops, &mut code, op.precedence());
+            ops.push(op);
+            need_operand = true;
+        }
+    }
+    if need_operand {
+        return Err("Expected an operand at the end of the expression".to_string());
+    }
+    reduce(&mut ops, &mut code, 1);
+    if let Some(Operator::Open(column)) = ops.pop() {
+        return Err(format!("Unmatched '(' at column {column}"));
+    }
+    Ok(code)
+}
+
+fn main() -> Result<(), String> {
+    let mut source = String::new();
+    io::stdin().read_line(&mut source).map_err(|e| format!("Read failed: {e}"))?;
+    // Buffer the complete program so invalid input never emits a partial program.
+    let code = compile(&source)?;
+    io::stdout().write_all(code.as_bytes()).map_err(|e| format!("Write failed: {e}"))
+}
